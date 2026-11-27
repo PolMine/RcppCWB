@@ -1,3 +1,11 @@
+# RcppCWB 0.6.11.9001
+
+* New function `region_matrix_to_jsonl()` writes the regions of a region
+matrix to a JSON Lines file (one object per region with id, corpus positions,
+optional values of structural attributes and the decoded text). Writing is done
+in compiled code, so large corpora can be exported without building the full
+text in memory. Output is UTF-8; corpora with charset 'latin1' are converted.
+
 # RcppCWB 0.6.11
 
 * Fixes a 'discarded-qualifiers' warning reported by CRAN check machines #104.

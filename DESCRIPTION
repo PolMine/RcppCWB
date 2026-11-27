@@ -50,7 +50,8 @@ Imports:
 Suggests:
     knitr,
     testthat,
-    rmarkdown
+    rmarkdown,
+    jsonlite
 LinkingTo: Rcpp
 Biarch: true
 VignetteBuilder: knitr

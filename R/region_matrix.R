@@ -146,3 +146,105 @@ ranges_to_cpos <- function(ranges){
   }
   .ranges_to_cpos(ranges)
 }
+
+#' Write Regions to JSON Lines File.
+#'
+#' Decode the regions of a region matrix and write them to a JSON Lines
+#' (JSONL) file, one JSON object per region and line. Writing happens in
+#' compiled code while iterating over regions, so that large corpora can be
+#' exported without building the full text in memory. The output is intended
+#' as input for downstream tools such as tokenizers and language models (e.g.
+#' for computing embeddings).
+#'
+#' Each line is a JSON object with the following fields: `id` (as provided by
+#' argument `id`), `cpos_left` and `cpos_right` (corpus positions of the
+#' region), one field for each structural attribute in `s_attributes`, and
+#' `text` (the decoded tokens of positional attribute `p_attribute`, joined by
+#' `collapse`).
+#'
+#' Values of structural attributes are looked up at the left corpus position
+#' of a region. If the structural attribute has no values, the struc number is
+#' written. If the position is not covered by a region of the structural
+#' attribute, the value is `null`.
+#'
+#' Output is always UTF-8. Corpora with charset "utf8" are written as is,
+#' corpora with charset "latin1" are converted to UTF-8. Other charsets are not
+#' supported.
+#'
+#' @param corpus ID of a CWB corpus (length-one `character` vector).
+#' @param p_attribute Positional attribute to decode (length-one `character`
+#'   vector).
+#' @param registry Registry directory.
+#' @param matrix A two-column `integer` matrix with regions, left corpus
+#'   positions in column 1, right corpus positions in column 2.
+#' @param file Path of the output file.
+#' @param s_attributes A `character` vector with structural attributes the
+#'   values of which shall be included as fields. Names may not be "id",
+#'   "cpos_left", "cpos_right" or "text".
+#' @param id An `integer` or `character` vector with identifiers of the
+#'   regions, with length identical to the number of rows of `matrix`.
+#'   Defaults to the left corpus positions of the regions.
+#' @param collapse A length-one `character` vector, the separator inserted
+#'   between tokens.
+#' @param append A `logical` value, whether to append to `file` rather than to
+#'   overwrite it.
+#' @return The number of lines written (an `integer` value), invisibly.
+#' @export region_matrix_to_jsonl
+#' @rdname region_matrix_to_jsonl
+#' @examples
+#' m <- get_region_matrix(
+#'   corpus = "REUTERS", s_attribute = "id",
+#'   strucs = 0L:19L, registry = get_tmp_registry()
+#' )
+#' fname <- tempfile(fileext = ".jsonl")
+#' region_matrix_to_jsonl(
+#'   corpus = "REUTERS", p_attribute = "word",
+#'   registry = get_tmp_registry(), matrix = m,
+#'   s_attributes = "places",
+#'   id = cl_struc2str(
+#'     corpus = "REUTERS", s_attribute = "id",
+#'     struc = 0L:19L, registry = get_tmp_registry()
+#'   ),
+#'   file = fname
+#' )
+#' readLines(fname, n = 1L)
+region_matrix_to_jsonl <- function(corpus, p_attribute, registry = Sys.getenv("CORPUS_REGISTRY"), matrix, file, s_attributes = character(), id = matrix[,1], collapse = " ", append = FALSE){
+  check_registry(registry)
+  check_corpus(corpus, registry)
+  check_p_attribute(p_attribute = p_attribute, corpus = corpus, registry = registry)
+  for (s_attr in s_attributes)
+    check_s_attribute(s_attribute = s_attr, corpus = corpus, registry = registry)
+
+  reserved <- c("id", "cpos_left", "cpos_right", "text")
+  if (any(s_attributes %in% reserved))
+    stop("names of s_attributes may not be one of: ", paste(reserved, collapse = ", "))
+  if (any(duplicated(s_attributes))) stop("s_attributes may not include duplicates")
+
+  if (!is.matrix(matrix) || ncol(matrix) != 2L) stop("matrix needs to be a two-column matrix")
+  if (!is.integer(matrix)) storage.mode(matrix) <- "integer"
+  if (anyNA(matrix)) stop("matrix may not include NA values")
+  check_region_matrix(region_matrix = matrix)
+
+  if (is.numeric(id) && !is.integer(id)) id <- as.integer(id)
+  if (is.factor(id)) id <- as.character(id)
+  if (!is.integer(id) && !is.character(id)) stop("id needs to be an integer or character vector")
+  if (length(id) != nrow(matrix)) stop("length of id needs to be identical with number of rows of matrix")
+  if (is.character(id)) id <- enc2utf8(id)
+
+  if (!is.character(collapse) || length(collapse) != 1L) stop("collapse needs to be a length-one character vector")
+  collapse <- enc2utf8(collapse)
+  if (!is.character(file) || length(file) != 1L) stop("file needs to be a length-one character vector")
+  if (!is.logical(append) || length(append) != 1L || is.na(append)) stop("append needs to be TRUE or FALSE")
+
+  charset <- cl_charset_name(corpus = corpus, registry = registry)
+  if (!charset %in% c("utf8", "latin1"))
+    stop(sprintf("charset of corpus is '%s', only 'utf8' and 'latin1' are supported", charset))
+
+  n <- .region_matrix_to_jsonl(
+    corpus = corpus, p_attribute = p_attribute, registry = registry,
+    matrix = matrix, id = id, s_attributes = s_attributes,
+    filename = path.expand(file), latin1 = charset == "latin1",
+    append = append, collapse = collapse
+  )
+  invisible(n)
+}

@@ -13,6 +13,9 @@ extern "C" {
 }
 
 #include <Rcpp.h>
+#include <fstream>
+#include <string>
+#include <vector>
 
 
 /* avoid complications with including Rinternals.h */
@@ -519,4 +522,133 @@ Rcpp::IntegerVector region_to_strucs(SEXP corpus, SEXP s_attribute, Rcpp::Intege
   strucs(1) = struc_matrix(0,1);
   
   return strucs;
+}
+
+/* Write a string as the body of a JSON string literal (without the enclosing
+ * quotes) to the output stream. Characters that JSON requires to be escaped
+ * are escaped. If latin1 is true, bytes >= 0x80 are converted to UTF-8,
+ * otherwise input is assumed to be UTF-8 and passed through unchanged. */
+static void json_write_escaped(std::ostream& out, const char* s, bool latin1){
+  for (const unsigned char* p = (const unsigned char*) s; *p; ++p){
+    switch (*p){
+      case '"':  out << "\\\""; break;
+      case '\\': out << "\\\\"; break;
+      case '\n': out << "\\n"; break;
+      case '\r': out << "\\r"; break;
+      case '\t': out << "\\t"; break;
+      case '\b': out << "\\b"; break;
+      case '\f': out << "\\f"; break;
+      default:
+        if (*p < 0x20){
+          char buf[7];
+          snprintf(buf, sizeof buf, "\\u%04x", (unsigned int) *p);
+          out << buf;
+        } else if (latin1 && *p >= 0x80){
+          out << (char) (0xC0 | (*p >> 6));
+          out << (char) (0x80 | (*p & 0x3F));
+        } else {
+          out << (char) *p;
+        }
+    }
+  }
+}
+
+
+// [[Rcpp::export(name=".region_matrix_to_jsonl")]]
+int region_matrix_to_jsonl(SEXP corpus, SEXP p_attribute, SEXP registry, Rcpp::IntegerMatrix matrix, SEXP id, Rcpp::StringVector s_attributes, std::string filename, bool latin1, bool append, std::string collapse){
+
+  int n_regions = matrix.nrow();
+  if (Rf_length(id) != n_regions) Rcpp::stop("length of id needs to be identical with number of rows of matrix");
+  bool id_is_character = TYPEOF(id) == STRSXP;
+  if (!id_is_character && TYPEOF(id) != INTSXP) Rcpp::stop("id needs to be an integer or a character vector");
+
+  /* resolve attributes once, not for every region */
+  Attribute* p_att = make_p_attribute(corpus, p_attribute, registry);
+  if (p_att == NULL) Rcpp::stop("p-attribute not available");
+
+  int n_s_attr = s_attributes.size();
+  std::vector<Attribute*> s_atts(n_s_attr);
+  std::vector<bool> s_has_values(n_s_attr);
+  std::vector<std::string> s_names(n_s_attr);
+  for (int k = 0; k < n_s_attr; k++){
+    s_atts[k] = make_s_attribute(corpus, Rcpp::wrap(s_attributes(k)), registry);
+    if (s_atts[k] == NULL) Rcpp::stop("s-attribute not available");
+    s_has_values[k] = cl_struc_values(s_atts[k]) > 0;
+    s_names[k] = Rcpp::as<std::string>(s_attributes(k));
+  }
+
+  std::ios_base::openmode mode = std::ios::out | std::ios::binary;
+  if (append) mode |= std::ios::app;
+  std::ofstream out(filename.c_str(), mode);
+  if (!out) Rcpp::stop("cannot open file for writing: " + filename);
+
+  int i, k, cpos, struc;
+  const char* str;
+
+  for (i = 0; i < n_regions; i++){
+    if (i % 10000 == 0) Rcpp::checkUserInterrupt();
+
+    int left = matrix(i,0);
+    int right = matrix(i,1);
+    if (left == NA_INTEGER || right == NA_INTEGER || left > right){
+      out.close();
+      Rcpp::stop("invalid region in row %d of matrix", i + 1);
+    }
+
+    /* id */
+    out << "{\"id\":";
+    if (id_is_character){
+      SEXP id_el = STRING_ELT(id, i);
+      if (id_el == NA_STRING){
+        out << "null";
+      } else {
+        out << '"';
+        json_write_escaped(out, CHAR(id_el), false);
+        out << '"';
+      }
+    } else {
+      int id_int = INTEGER(id)[i];
+      if (id_int == NA_INTEGER) out << "null"; else out << id_int;
+    }
+
+    out << ",\"cpos_left\":" << left << ",\"cpos_right\":" << right;
+
+    /* values of s-attributes, looked up at the left corpus position */
+    for (k = 0; k < n_s_attr; k++){
+      out << ",\"";
+      json_write_escaped(out, s_names[k].c_str(), false);
+      out << "\":";
+      struc = cl_cpos2struc(s_atts[k], left);
+      if (struc < 0){
+        out << "null";
+      } else if (!s_has_values[k]){
+        out << struc;
+      } else {
+        str = cl_struc2str(s_atts[k], struc);
+        if (str == NULL){
+          out << "null";
+        } else {
+          out << '"';
+          json_write_escaped(out, str, latin1);
+          out << '"';
+        }
+      }
+    }
+
+    /* text */
+    out << ",\"text\":\"";
+    for (cpos = left; cpos <= right; cpos++){
+      if (cpos > left) json_write_escaped(out, collapse.c_str(), false);
+      str = cl_cpos2str(p_att, cpos);
+      if (str != NULL) json_write_escaped(out, str, latin1);
+    }
+    out << "\"}\n";
+
+    if (!out){
+      Rcpp::stop("writing to file failed: " + filename);
+    }
+  }
+
+  out.close();
+  return n_regions;
 }

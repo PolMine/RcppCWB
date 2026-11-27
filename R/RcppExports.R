@@ -64,6 +64,10 @@ region_to_strucs <- function(corpus, s_attribute, region, registry = NULL) {
     .Call(`_RcppCWB_region_to_strucs`, corpus, s_attribute, region, registry)
 }
 
+.region_matrix_to_jsonl <- function(corpus, p_attribute, registry, matrix, id, s_attributes, filename, latin1, append, collapse) {
+    .Call(`_RcppCWB_region_matrix_to_jsonl`, corpus, p_attribute, registry, matrix, id, s_attributes, filename, latin1, append, collapse)
+}
+
 .cwb_version <- function() {
     .Call(`_RcppCWB_cwb_version`)
 }
